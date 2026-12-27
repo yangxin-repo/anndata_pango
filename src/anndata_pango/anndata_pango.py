@@ -213,9 +213,8 @@ class Pango_Accessor:
             self._adata.uns["source_image"].resize_source_image(microns_per_pixel=microns_per_pixel)
             if model_name is None:
                 model_name = "2D_versatile_he"
-        elif platform == "stereo":
-            if model_name is None:
-                model_name = "2D_versatile_fluo"
+        elif ((platform == "stereo") and (model_name is None)):
+            model_name = "2D_versatile_fluo"
 
         # load pixel matrix
         self._adata.uns["source_image"].load_pixel_matrix(normalize=True,
@@ -434,6 +433,8 @@ class Pango_Accessor:
                                                          unlabeled_category="Unknown")
         
         scanvi_model.train()
+                
+        self._adata.obsm["X_scANVI"] = scanvi_model.get_latent_representation()
         
         probabilities = scanvi_model.predict(soft=True)  
 
@@ -445,26 +446,31 @@ class Pango_Accessor:
                        .to_numpy()[top1_type_loc.ravel()]
                        .reshape(top1_type_loc.shape))
         
-        top1_probs = np.sort(probabilities.values, 
-                             axis=1)[:, ::-1][:,:1]
+        top1_probs = np.sort(probabilities.values, axis=1)[:, -1]
         
-        revised_cell_types = pd.DataFrame(top1_labels,
-                                          index=probabilities.index,
-                                          columns=["cell_type_label_scANVI"])
-        
-        revised_cell_types[top1_probs<0.9] = "Unknown"
-        
+        revised_cell_types = pd.DataFrame(
+            {"cell_type_label_scANVI": top1_labels.ravel(),
+             "probability_scANVI": top1_probs.ravel()},
+            index=probabilities.index,
+        )
+                
         self._adata.obs = (self._adata.obs
                            .join(revised_cell_types))
+        
+        self._adata.obs.loc[(self._adata.obs["probability_scANVI"]<0.7),"cell_type_label_scANVI"] = "Unknown"
 
-        return None
+        return scanvi_model
     
     def filter_cell_types(self):
         
-        self._adata.obs["aggregate_probability"] = (self._adata.obs["class_bootstrapping_probability"].fillna(0)*
+        self._adata.obs["aggregate_probability_class"] = (self._adata.obs["class_bootstrapping_probability"].fillna(0)*
                                                     self._adata.obs["subclass_bootstrapping_probability"].fillna(0))
         
-        self._adata.obs["cell_type_label"] = np.where(self._adata.obs["aggregate_probability"]>0.5,
+        self._adata.obs["aggregate_probability_cluster"] = (self._adata.obs["supertype_bootstrapping_probability"].fillna(0)*
+                                                    self._adata.obs["cluster_bootstrapping_probability"].fillna(0))
+        
+        self._adata.obs["cell_type_label"] = np.where((self._adata.obs["aggregate_probability_class"]>0.5) |
+                                                      (self._adata.obs["aggregate_probability_cluster"]>0.5),
                                                       self._adata.obs["subclass_label"],
                                                       "Unknown")
         
